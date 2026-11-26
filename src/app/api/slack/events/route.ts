@@ -97,10 +97,14 @@ export async function POST(req: NextRequest) {
     // like "how many overdue tasks do I have?" read their own tasks.
     // If WorkHub lookups aren't possible, the answer says exactly why
     // (missing setting or Slack permission) instead of "not in the SOPs".
+    // The asker is also needed for tool access lookups (lib/toolaccess.ts),
+    // so resolve them even when WorkHub itself isn't configured.
     const configProblem = workhubConfigProblem();
-    const { asker, problem } = configProblem ? { asker: null, problem: configProblem } : await resolveSlackAsker(event.user);
-    console.log(`WorkHub lookup for ${event.user}: ${asker ? `ok (${asker.email})` : `unavailable (${problem})`}`);
-    const { answer, sources } = await answerQuestion(question, asker, problem);
+    const resolved = await resolveSlackAsker(event.user);
+    const asker = resolved.asker;
+    const problem = configProblem ?? resolved.problem;
+    console.log(`WorkHub lookup for ${event.user}: ${asker && !configProblem ? `ok (${asker.email})` : `unavailable (${problem})`}`);
+    const { answer, sources } = await answerQuestion(question, asker, problem, { directMessage: isDirectMessage });
     // Slack's <url|text> link syntax needs an absolute URL — page_url from
     // the retriever is a relative site path (e.g. "/hr/..."), which Slack
     // can't render as a link and just shows as broken raw text instead.
