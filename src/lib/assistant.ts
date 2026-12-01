@@ -4,6 +4,7 @@ import { retrieveRelevantChunks } from "@/lib/retrieve";
 import { getContentIndex, type PageEntry } from "@/lib/content";
 import { getFirstChunkForFile } from "@/lib/db";
 import { workhubConfigured, workhubPromptSection, workhubTools, workhubUnavailableSection, type Asker } from "@/lib/workhub";
+import { canLookUpToolAccess, toolAccessConfigured, toolAccessPromptSection, toolAccessTools, toolAccessUnavailableSection } from "@/lib/toolaccess";
 
 // Strips a leading definitional question phrase ("what is", "who's",
 // "define", etc.) to get at the actual subject, e.g. "what is hubspot" ->
@@ -62,7 +63,10 @@ export interface AssistantSource {
  * chat widget (app/api/chat/route.ts) and the non-streaming Slack bot
  * (app/api/slack/events/route.ts) so the two surfaces answer consistently.
  */
-export function buildSystemPrompt(contextBlock: string, opts: { workhub?: "slack" | "web"; workhubProblem?: string | null } = {}): string {
+export function buildSystemPrompt(
+  contextBlock: string,
+  opts: { workhub?: "slack" | "web"; workhubProblem?: string | null; toolAccess?: "slack" | "web"; toolAccessProblem?: "not_allowed" | "channel" | "not_configured" | null } = {}
+): string {
   return `You are the Scale Army internal knowledge-base assistant — a helpful colleague who has read all the SOPs, not a document search tool.
 
 Ground every answer ONLY in the context below, retrieved from Scale Army's internal SOP handbook. But don't just quote or copy it verbatim:
@@ -89,6 +93,7 @@ If a question has several parts and the context answers most of them but is sile
 When you answer, mention which SOP(s) the information came from by name (e.g. "per the Offboarding SOP...") so the user knows where to look for the full detail — no separate source list is shown alongside your answer, so this mention is the only citation the user gets; you don't need to dump raw quotes to prove it, just name the document.
 
 ${opts.workhub ? workhubPromptSection(opts.workhub) : opts.workhubProblem ? workhubUnavailableSection(opts.workhubProblem) : ""}
+${opts.toolAccess ? toolAccessPromptSection(opts.toolAccess) : opts.toolAccessProblem ? toolAccessUnavailableSection(opts.toolAccessProblem) : ""}
 
 Context:
 ${contextBlock}`;
@@ -210,7 +215,8 @@ export async function retrieveContext(
 export async function answerQuestion(
   query: string,
   asker?: Asker | null,
-  workhubProblem?: string | null
+  workhubProblem?: string | null,
+  opts: { directMessage?: boolean } = {}
 ): Promise<{ answer: string; sources: AssistantSource[] }> {
   const openRouterKey = process.env.OPENROUTER_API_KEY;
   if (!openRouterKey) {
@@ -225,12 +231,26 @@ export async function answerQuestion(
   // With a known asker and WorkHub configured, the model can also look up
   // their own WorkHub tasks (see lib/workhub.ts); maxSteps lets it call the
   // tool and then write the answer from the result.
-  const withWorkhub = !!asker && workhubConfigured();
+  const withWorkhub = !!asker && workhubConfigured() && !workhubProblem;
+  // Tool access (lib/toolaccess.ts): only for allowed people, and only in DMs
+  // so access lists never get posted in a channel thread.
+  const toolAccessProblem = !toolAccessConfigured()
+    ? "not_configured"
+    : !canLookUpToolAccess(asker)
+      ? "not_allowed"
+      : !opts.directMessage
+        ? "channel"
+        : null;
+  const withToolAccess = !toolAccessProblem;
+  const tools = { ...(withWorkhub ? workhubTools(asker!) : {}), ...(withToolAccess ? toolAccessTools() : {}) };
   const { text } = await generateText({
     model: openrouter(model),
-    system: buildSystemPrompt(contextBlock, withWorkhub ? { workhub: "slack" } : { workhubProblem }),
+    system: buildSystemPrompt(contextBlock, {
+      ...(withWorkhub ? { workhub: "slack" as const } : { workhubProblem }),
+      ...(withToolAccess ? { toolAccess: "slack" as const } : { toolAccessProblem }),
+    }),
     messages: [{ role: "user", content: query }],
-    ...(withWorkhub ? { tools: workhubTools(asker!), maxSteps: 3 } : {}),
+    ...(Object.keys(tools).length ? { tools, maxSteps: 3 } : {}),
   });
 
   return { answer: text, sources };
