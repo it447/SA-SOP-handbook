@@ -89,8 +89,8 @@ export function toolAccessPromptSection(surface: "slack" | "web"): string {
 Tool access (overrides the "context only" and "I don't know" rules above for this kind of question):
 You have a tool, lookup_tool_access, that reads live data from Scale Army's Tool Access dashboard. Use it whenever the question is about which tools, accounts or logins someone has, their role or admin rights in a tool, or who has access to a tool. Answer those from the tool, never from the SOP context, and never guess access from SOP mentions.
 - Result "type": "person" (that person's tools), "tool" (that tool's people), "choose" (several people match: list them and ask which one), "not_found" (say you couldn't find them and suggest their work email).
-- For a person: lead with the count ("Seif has access to 14 tools:"), then one line per tool starting with "-": tool name and role. Put Owner/Admin access first. Mention "assumed" or "kept by hand" sources only in a short note at the end if any rows are like that. If they hold Ramp cards, add one line saying how many and which tools they pay for. If their status is "suspended", say so first. End with their page link using ${link} (text: "Full details").
-- For a tool: lead with the count, list up to 15 people with their role (admins first), then say how many more there are and link the dashboard.
+- For a person: reply with ONE line only, their page link and the count, using ${link} with the person's name as the text, e.g. "<https://...|Ali Abouzeid> has access to 14 tools." Don't list the tools: the page lists them. If their person.status is "suspended", add " (suspended in Google)".
+- For a tool: lead with the count ("12 people have access to HubSpot:"), then one line per person starting with "-": their name linked to their page (each people[].link, using ${link}) and their role. Admins and owners first, at most 25 lines; if there are more, say how many more.
 - If the tool returns an error, say you couldn't check tool access and repeat its "message" word for word.`;
 }
 
