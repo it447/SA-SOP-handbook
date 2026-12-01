@@ -217,7 +217,7 @@ export async function answerQuestion(
   asker?: Asker | null,
   workhubProblem?: string | null,
   opts: { directMessage?: boolean } = {}
-): Promise<{ answer: string; sources: AssistantSource[] }> {
+): Promise<{ answer: string; sources: AssistantSource[]; usedToolAccess: boolean }> {
   const openRouterKey = process.env.OPENROUTER_API_KEY;
   if (!openRouterKey) {
     throw new Error("OPENROUTER_API_KEY is not set on the server.");
@@ -232,18 +232,16 @@ export async function answerQuestion(
   // their own WorkHub tasks (see lib/workhub.ts); maxSteps lets it call the
   // tool and then write the answer from the result.
   const withWorkhub = !!asker && workhubConfigured() && !workhubProblem;
-  // Tool access (lib/toolaccess.ts): only for allowed people, and only in DMs
-  // so access lists never get posted in a channel thread.
+  // Tool access (lib/toolaccess.ts): only for allowed people. In channels the
+  // Slack route posts those answers as "only visible to you" (see usedToolAccess).
   const toolAccessProblem = !toolAccessConfigured()
     ? "not_configured"
     : !canLookUpToolAccess(asker)
       ? "not_allowed"
-      : !opts.directMessage
-        ? "channel"
-        : null;
+      : null;
   const withToolAccess = !toolAccessProblem;
   const tools = { ...(withWorkhub ? workhubTools(asker!) : {}), ...(withToolAccess ? toolAccessTools() : {}) };
-  const { text } = await generateText({
+  const result = await generateText({
     model: openrouter(model),
     system: buildSystemPrompt(contextBlock, {
       ...(withWorkhub ? { workhub: "slack" as const } : { workhubProblem }),
@@ -253,5 +251,6 @@ export async function answerQuestion(
     ...(Object.keys(tools).length ? { tools, maxSteps: 3 } : {}),
   });
 
-  return { answer: text, sources };
+  const usedToolAccess = (result.steps ?? []).some((s) => (s.toolCalls ?? []).some((c) => c?.toolName === "lookup_tool_access"));
+  return { answer: result.text, sources, usedToolAccess };
 }

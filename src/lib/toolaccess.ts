@@ -9,7 +9,7 @@ import type { Asker } from "@/lib/workhub";
  * Enabled when TOOL_ACCESS_URL and TOOL_ACCESS_API_KEY are set. Access data is sensitive, so:
  * - only people in TOOL_ACCESS_ALLOWED_EMAILS can look it up (checked against their Slack
  *   profile or web login email, never against anything typed in the question), and
- * - in Slack it only answers in DMs, so access lists never land in a channel thread.
+ * - in a Slack channel the answer is posted as "only visible to you" (app/api/slack/events).
  */
 
 export function toolAccessConfigured(): boolean {

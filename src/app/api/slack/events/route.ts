@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { answerQuestion } from "@/lib/assistant";
-import { postSlackMessage, verifySlackSignature } from "@/lib/slack";
+import { postSlackEphemeral, postSlackMessage, verifySlackSignature } from "@/lib/slack";
 import { resolveSlackAsker, workhubConfigProblem } from "@/lib/workhub";
 
 export const runtime = "nodejs";
@@ -104,7 +104,7 @@ export async function POST(req: NextRequest) {
     const asker = resolved.asker;
     const problem = configProblem ?? resolved.problem;
     console.log(`WorkHub lookup for ${event.user}: ${asker && !configProblem ? `ok (${asker.email})` : `unavailable (${problem})`}`);
-    const { answer, sources } = await answerQuestion(question, asker, problem, { directMessage: isDirectMessage });
+    const { answer, sources, usedToolAccess } = await answerQuestion(question, asker, problem, { directMessage: isDirectMessage });
     // Slack's <url|text> link syntax needs an absolute URL — page_url from
     // the retriever is a relative site path (e.g. "/hr/..."), which Slack
     // can't render as a link and just shows as broken raw text instead.
@@ -115,11 +115,16 @@ export async function POST(req: NextRequest) {
           sources.map((s) => (s.url ? `• <${appUrl}${s.url}|${s.title}>` : `• ${s.title}`)).join("\n")
         : "";
 
-    await postSlackMessage({
-      channel: event.channel,
-      text: answer + sourcesBlock,
-      threadTs: event.thread_ts || event.ts,
-    });
+    // Tool access answers in a channel are only shown to the person who asked.
+    if (usedToolAccess && !isDirectMessage && event.user) {
+      await postSlackEphemeral({ channel: event.channel, user: event.user, text: answer, threadTs: event.thread_ts });
+    } else {
+      await postSlackMessage({
+        channel: event.channel,
+        text: answer + sourcesBlock,
+        threadTs: event.thread_ts || event.ts,
+      });
+    }
   } catch (err) {
     // Best-effort: let the user know something broke instead of silently
     // never replying.
