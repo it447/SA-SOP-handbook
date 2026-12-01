@@ -54,3 +54,16 @@ export async function postSlackMessage(params: {
   const json = (await res.json()) as { ok: boolean; error?: string };
   if (!json.ok) throw new Error(`Slack chat.postMessage failed: ${json.error}`);
 }
+
+/** Posts a message only `user` can see ("Only visible to you"), e.g. tool access answers in a channel. */
+export async function postSlackEphemeral(params: { channel: string; user: string; text: string; threadTs?: string }): Promise<void> {
+  const token = process.env.SLACK_BOT_TOKEN;
+  if (!token) throw new Error("Missing SLACK_BOT_TOKEN.");
+  const res = await fetch("https://slack.com/api/chat.postEphemeral", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ channel: params.channel, user: params.user, text: params.text, thread_ts: params.threadTs }),
+  });
+  const json = (await res.json()) as { ok: boolean; error?: string };
+  if (!json.ok) throw new Error(`Slack chat.postEphemeral failed: ${json.error}`);
+}
