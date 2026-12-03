@@ -217,7 +217,7 @@ export async function answerQuestion(
   asker?: Asker | null,
   workhubProblem?: string | null,
   opts: { directMessage?: boolean } = {}
-): Promise<{ answer: string; sources: AssistantSource[]; usedToolAccess: boolean }> {
+): Promise<{ answer: string; sources: AssistantSource[]; usedToolAccess: boolean; toolAccessLinks: { url: string; label: string }[] }> {
   const openRouterKey = process.env.OPENROUTER_API_KEY;
   if (!openRouterKey) {
     throw new Error("OPENROUTER_API_KEY is not set on the server.");
@@ -252,5 +252,13 @@ export async function answerQuestion(
   });
 
   const usedToolAccess = (result.steps ?? []).some((s) => (s.toolCalls ?? []).some((c) => c?.toolName === "lookup_tool_access"));
-  return { answer: result.text, sources, usedToolAccess };
+  // The dashboard links from each person lookup. The model sometimes drops the link from its
+  // answer, so the Slack route adds any link the answer is missing (see toolAccessLinks).
+  const toolAccessLinks = (result.steps ?? [])
+    .flatMap((s) => (s.toolResults ?? []) as { toolName?: string; result?: unknown }[])
+    .filter((r) => r?.toolName === "lookup_tool_access")
+    .map((r) => r.result as { type?: string; link?: string; person?: { name?: string; email?: string } } | undefined)
+    .filter((r): r is { type: string; link: string; person?: { name?: string; email?: string } } => r?.type === "person" && typeof r.link === "string")
+    .map((r) => ({ url: r.link, label: `Open ${r.person?.name || r.person?.email || "their"}'s tool access` }));
+  return { answer: result.text, sources, usedToolAccess, toolAccessLinks };
 }
