@@ -104,7 +104,10 @@ export async function POST(req: NextRequest) {
     const asker = resolved.asker;
     const problem = configProblem ?? resolved.problem;
     console.log(`WorkHub lookup for ${event.user}: ${asker && !configProblem ? `ok (${asker.email})` : `unavailable (${problem})`}`);
-    const { answer, sources, usedToolAccess } = await answerQuestion(question, asker, problem, { directMessage: isDirectMessage });
+    const { answer: rawAnswer, sources, usedToolAccess, toolAccessLinks } = await answerQuestion(question, asker, problem, { directMessage: isDirectMessage });
+    // Every person lookup links to their page on the Tool Access dashboard, even if the model left it out.
+    const missing = toolAccessLinks.filter((l, i, all) => !rawAnswer.includes(l.url) && !rawAnswer.includes(decodeURIComponent(l.url)) && all.findIndex((x) => x.url === l.url) === i);
+    const answer = rawAnswer + (missing.length ? "\n" + missing.map((l) => `<${l.url}|${l.label}>`).join("\n") : "");
     // Slack's <url|text> link syntax needs an absolute URL — page_url from
     // the retriever is a relative site path (e.g. "/hr/..."), which Slack
     // can't render as a link and just shows as broken raw text instead.
