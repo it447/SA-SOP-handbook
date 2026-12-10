@@ -3,7 +3,7 @@ title: "Offboarding Internal Talent SOP"
 department: hr
 category: SOP
 owner: "Paulina Zetina"
-last_updated: 2026-07-20
+last_updated: 2026-12-10
 ---
 
 ## Goal
@@ -27,7 +27,7 @@ HR Team, Account Managers (AMs), and Leadership.
 - Gather feedback and insights from the manager — performance reviews, improvement plan outcomes, and other relevant context — so HR has enough detail to answer the talent's questions and prepare for the offboarding meeting.
 
 ### Step 2: Manager fills the offboarding form
-- The manager completes the internal Offboarding Google Form. Submitting it triggers a Slack notification in the `SA-Internal-Offboarding` channel. IT and HR then offboard the talent from all tools during the offboarding meeting.
+- The manager completes the Offboarding request form in WorkHub, not the old Google Form — see [[onboarding-offboarding-tool-access-workhub-sop|Onboarding, Offboarding & Tool Access Requests in WorkHub]] for the current process. A manager reviews the talent's tool list, then approving sends the request to IT, which removes access to every approved tool.
 
 ### Step 3: Prepare necessary documentation
 - Gather all paperwork related to the talent's contract, payments, and benefits: final pay details, remaining vacation/leave balances, and any other owed compensation or benefits. Have these ready before the offboarding meeting.
