@@ -80,14 +80,17 @@ export async function getSlackAsker(userId: string | undefined): Promise<Asker |
 // space/newline (e.g. a terminal prompt copied along with it).
 const workhubKey = () => (process.env.WORKHUB_API_KEY || "").trim().split(/\s+/)[0];
 
-/** Calls WorkHub's /api/assistant/tasks for this person. Never throws — errors come back as { error }. */
-export async function fetchWorkhubTasks(asker: Asker, filter: string): Promise<unknown> {
+/**
+ * One call to WorkHub's assistant API. Never throws — every failure comes back
+ * as { error, message } so the model can relay it. The Authorization header
+ * (the shared key) is added here and never echoed into an error.
+ */
+async function workhubRequest(path: string, init: RequestInit = {}): Promise<unknown> {
   const base = (process.env.WORKHUB_URL || "").replace(/\/$/, "");
-  const params = new URLSearchParams({ email: asker.email, filter, limit: "15" });
-  if (asker.tz) params.set("tz", asker.tz);
   try {
-    const res = await fetch(`${base}/api/assistant/tasks?${params}`, {
-      headers: { Authorization: `Bearer ${workhubKey()}` },
+    const res = await fetch(`${base}${path}`, {
+      ...init,
+      headers: { Authorization: `Bearer ${workhubKey()}`, ...(init.headers || {}) },
       cache: "no-store",
       redirect: "manual",
     });
@@ -96,7 +99,7 @@ export async function fetchWorkhubTasks(asker: Asker, filter: string): Promise<u
     if (res.status >= 300 && res.status < 400) {
       return { error: "redirected", message: `WorkHub redirected the request (HTTP ${res.status}) instead of answering. Check that WORKHUB_URL is https://sa-work-hub.vercel.app and that WorkHub has been redeployed with the assistant API.` };
     }
-    const body = await res.json().catch(() => null);
+    const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
     if (!res.ok || !body) {
       const why = body?.error === "unauthorized"
         ? "WorkHub rejected the password: WORKHUB_API_KEY here must exactly match ASSISTANT_API_KEY in WorkHub (then redeploy both)."
@@ -112,6 +115,29 @@ export async function fetchWorkhubTasks(asker: Asker, filter: string): Promise<u
     console.error("WorkHub request failed", err instanceof Error ? err.name : "error");
     return { error: "unreachable", message: "Couldn't reach WorkHub (network error). Check WORKHUB_URL and try again." };
   }
+}
+
+/** Reads WorkHub's /api/assistant/tasks for this person. Never throws. */
+export async function fetchWorkhubTasks(asker: Asker, filter: string): Promise<unknown> {
+  const params = new URLSearchParams({ email: asker.email, filter, limit: "15" });
+  if (asker.tz) params.set("tz", asker.tz);
+  return workhubRequest(`/api/assistant/tasks?${params}`);
+}
+
+/** Creates a WorkHub task for this person (POST /api/assistant/tasks). Never throws. */
+export async function createWorkhubTask(asker: Asker, input: { title: string; description?: string; dueDate?: string }): Promise<unknown> {
+  const title = (input.title || "").trim();
+  if (!title) return { error: "bad_request", message: "A task needs a title." };
+  return workhubRequest(`/api/assistant/tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: asker.email,
+      title,
+      description: input.description?.trim() || undefined,
+      dueDate: input.dueDate?.trim() || undefined,
+    }),
+  });
 }
 
 /** The tool the model can call. `asker` is bound here, so the model never chooses whose tasks to read. */
@@ -133,6 +159,21 @@ export function workhubTools(asker: Asker) {
       }),
       execute: async ({ filter }) => fetchWorkhubTasks(asker, filter || "open"),
     }),
+    create_workhub_task: tool({
+      description:
+        "Create a task in WorkHub (Scale Army's task manager) for the asking user — a to-do, follow-up or reminder for themselves. Use when they ask to add, create or remind themselves of a task. The task is created for and assigned to them. Only `title` is required; include a `dueDate` (yyyy-mm-dd) only if they give one. Not for SOP or policy questions, and not for creating tasks for other people.",
+      parameters: jsonSchema<{ title: string; description?: string; dueDate?: string }>({
+        type: "object",
+        properties: {
+          title: { type: "string", description: "What needs doing — a short task title." },
+          description: { type: "string", description: "Optional extra detail." },
+          dueDate: { type: "string", description: "Optional due date as yyyy-mm-dd. Resolve relative dates like 'Friday' using the user's timezone; omit if they don't give one." },
+        },
+        required: ["title"],
+        additionalProperties: false,
+      }),
+      execute: async ({ title, description, dueDate }) => createWorkhubTask(asker, { title, description, dueDate }),
+    }),
   };
 }
 
@@ -145,11 +186,19 @@ export function workhubPromptSection(surface: "slack" | "web"): string {
   return `
 
 WorkHub tasks (overrides the "context only" and "I don't know" rules above for this kind of question):
-You also have a tool, get_my_workhub_tasks, that reads the asking person's own tasks from WorkHub, Scale Army's task manager. Use it whenever the question is about their tasks, to-dos, assignments, deadlines, workload, what's overdue, due today or this week, or what they recently finished — answer those from the tool, never from the SOP context, and never reply that it isn't covered in the SOP handbook. Choose the filter that fits the question (overdue, today, week, open, no_date, done_recent).
+You have two tools for WorkHub, Scale Army's task manager: get_my_workhub_tasks reads the asking person's own tasks, and create_workhub_task adds a new task for them. Use them whenever the question is about their tasks, to-dos, assignments, deadlines, workload, what's overdue, due today or this week, what they recently finished, or a request to add/create/remind themselves of a task — answer from the tools, never from the SOP context, and never reply that it isn't covered in the SOP handbook.
+
+Reading tasks (get_my_workhub_tasks): choose the filter that fits the question (overdue, today, week, open, no_date, done_recent).
 - Lead with the direct answer, usually the count ("You have 3 overdue tasks:"), then list at most 10 tasks, one per line starting with "-": title, project, and due date (plus "N days overdue" when overdue). ${link}
 - If there are none, say so in one short line. If the result is truncated, say how many more there are and point to WorkHub (workhubUrl).
-- If the tool returns an error: "not_found" means they aren't set up in WorkHub yet — tell them to ask an admin to add them. For any other error, say you couldn't check WorkHub and repeat the tool's "message" word for word, so whoever set this up can see what to fix.
-- The tool only covers the asker's own assigned tasks. If they ask about someone else's tasks, say you can only look up their own.`;
+
+Creating a task (create_workhub_task): use it when they ask to add, create or remind themselves of a task. Pass a clear title; add a dueDate (yyyy-mm-dd) only when they give one, resolving relative dates like "Friday" or "tomorrow" in the person's own timezone. The task is created for and assigned to them.
+- On success, confirm in one line with the new task's title and link (${surface === "slack" ? "<url|title>" : "title then url"}), e.g. "Added “Follow up with Acme” — <link>."
+- It only creates tasks for the asker, as themselves. If they ask to create a task for someone else, say you can only add tasks to their own list for now.
+
+Shared:
+- If a tool returns an error: "not_found" means they aren't set up in WorkHub yet — tell them to ask an admin to add them. "view_only" means their WorkHub access can't create tasks. For any other error, say you couldn't reach WorkHub and repeat the tool's "message" word for word, so whoever set this up can see what to fix.
+- These tools only ever touch the asker's own tasks. If they ask about or for someone else, say you can only handle their own.`;
 }
 
 /** Prompt section for when WorkHub lookups aren't possible, so the answer says why instead of "not in the SOPs". */
