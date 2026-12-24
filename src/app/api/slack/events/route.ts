@@ -4,6 +4,7 @@ import {
   addSlackReaction,
   getBotUserId,
   getSlackPermalink,
+  postSlackEphemeral,
   postSlackMessage,
   verifySlackSignature,
 } from "@/lib/slack";
@@ -126,10 +127,17 @@ export async function POST(req: NextRequest) {
     // like "how many overdue tasks do I have?" read their own tasks.
     // If WorkHub lookups aren't possible, the answer says exactly why
     // (missing setting or Slack permission) instead of "not in the SOPs".
+    // The asker is also needed for tool access lookups (lib/toolaccess.ts),
+    // so resolve them even when WorkHub itself isn't configured.
     const configProblem = workhubConfigProblem();
-    const { asker, problem } = configProblem ? { asker: null, problem: configProblem } : await resolveSlackAsker(event.user);
-    console.log(`WorkHub lookup for ${event.user}: ${asker ? `ok (${asker.email})` : `unavailable (${problem})`}`);
-    const { answer, sources } = await answerQuestion(question, asker, problem);
+    const resolved = await resolveSlackAsker(event.user);
+    const asker = resolved.asker;
+    const problem = configProblem ?? resolved.problem;
+    console.log(`WorkHub lookup for ${event.user}: ${asker && !configProblem ? `ok (${asker.email})` : `unavailable (${problem})`}`);
+    const { answer: rawAnswer, sources, usedToolAccess, toolAccessLinks } = await answerQuestion(question, asker, problem, { directMessage: isDirectMessage });
+    // Every person lookup links to their page on the Tool Access dashboard, even if the model left it out.
+    const missing = toolAccessLinks.filter((l, i, all) => !rawAnswer.includes(l.url) && !rawAnswer.includes(decodeURIComponent(l.url)) && all.findIndex((x) => x.url === l.url) === i);
+    const answer = rawAnswer + (missing.length ? "\n" + missing.map((l) => `<${l.url}|${l.label}>`).join("\n") : "");
     // Slack's <url|text> link syntax needs an absolute URL — page_url from
     // the retriever is a relative site path (e.g. "/hr/..."), which Slack
     // can't render as a link and just shows as broken raw text instead.
@@ -140,33 +148,40 @@ export async function POST(req: NextRequest) {
           sources.map((s) => (s.url ? `• <${appUrl}${s.url}|${s.title}>` : `• ${s.title}`)).join("\n")
         : "";
 
-    const threadTs = event.thread_ts || event.ts;
-    const { ts: messageTs } = await postSlackMessage({
-      channel: event.channel,
-      text: answer + sourcesBlock,
-      threadTs,
-    });
-
-    // Best-effort feedback tracking: hint at the reaction options and record
-    // this message so a later 👍/👎 can be matched back to this Q&A. None of
-    // this should block or fail the actual answer if Slack hiccups.
-    try {
-      const permalink = await getSlackPermalink({ channel: event.channel, messageTs });
-      await recordFeedbackMessage({
+    // Tool access answers in a channel are only shown to the person who asked.
+    // Ephemeral messages aren't trackable (no stable ts, only the asker ever
+    // sees it), so feedback tracking only applies to the normal post below.
+    if (usedToolAccess && !isDirectMessage && event.user) {
+      await postSlackEphemeral({ channel: event.channel, user: event.user, text: answer, threadTs: event.thread_ts });
+    } else {
+      const threadTs = event.thread_ts || event.ts;
+      const { ts: messageTs } = await postSlackMessage({
         channel: event.channel,
-        messageTs,
+        text: answer + sourcesBlock,
         threadTs,
-        permalink,
-        askerUserId: event.user ?? null,
-        question,
-        answer,
       });
-      await Promise.all([
-        addSlackReaction({ channel: event.channel, timestamp: messageTs, name: "thumbsup" }),
-        addSlackReaction({ channel: event.channel, timestamp: messageTs, name: "thumbsdown" }),
-      ]);
-    } catch (feedbackErr) {
-      console.error("Feedback tracking setup failed (answer was still posted):", feedbackErr);
+
+      // Best-effort feedback tracking: hint at the reaction options and record
+      // this message so a later 👍/👎 can be matched back to this Q&A. None of
+      // this should block or fail the actual answer if Slack hiccups.
+      try {
+        const permalink = await getSlackPermalink({ channel: event.channel, messageTs });
+        await recordFeedbackMessage({
+          channel: event.channel,
+          messageTs,
+          threadTs,
+          permalink,
+          askerUserId: event.user ?? null,
+          question,
+          answer,
+        });
+        await Promise.all([
+          addSlackReaction({ channel: event.channel, timestamp: messageTs, name: "thumbsup" }),
+          addSlackReaction({ channel: event.channel, timestamp: messageTs, name: "thumbsdown" }),
+        ]);
+      } catch (feedbackErr) {
+        console.error("Feedback tracking setup failed (answer was still posted):", feedbackErr);
+      }
     }
   } catch (err) {
     // Best-effort: let the user know something broke instead of silently

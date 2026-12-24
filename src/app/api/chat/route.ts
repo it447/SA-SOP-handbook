@@ -5,6 +5,7 @@ import { buildSystemPrompt, retrieveContext, type AssistantSource } from "@/lib/
 import { VoyageConfigError } from "@/lib/embeddings";
 import { getUserFromSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { workhubConfigured, workhubTools } from "@/lib/workhub";
+import { canLookUpToolAccess, toolAccessConfigured, toolAccessTools } from "@/lib/toolaccess";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -84,15 +85,23 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   // The signed-in person's WorkHub tasks, when WorkHub is configured (see
   // lib/workhub.ts). Their email comes from the session, not the message.
-  const user = workhubConfigured() ? await getUserFromSessionToken(req.cookies.get(SESSION_COOKIE)?.value) : null;
+  // Tool access lookups (lib/toolaccess.ts) are limited to allowed people;
+  // the web chat is private to the signed-in person, so no DM rule here.
+  const user = workhubConfigured() || toolAccessConfigured() ? await getUserFromSessionToken(req.cookies.get(SESSION_COOKIE)?.value) : null;
   const asker = user ? { email: user.email } : null;
+  const withWorkhub = !!asker && workhubConfigured();
+  const withToolAccess = canLookUpToolAccess(asker);
+  const tools = { ...(withWorkhub ? workhubTools(asker!) : {}), ...(withToolAccess ? toolAccessTools() : {}) };
 
   try {
     const result = await streamText({
       model: openrouter(model),
-      system: buildSystemPrompt(contextBlock, asker ? { workhub: "web" } : {}),
+      system: buildSystemPrompt(contextBlock, {
+        ...(withWorkhub ? { workhub: "web" as const } : {}),
+        ...(withToolAccess ? { toolAccess: "web" as const } : toolAccessConfigured() ? { toolAccessProblem: "not_allowed" as const } : {}),
+      }),
       messages,
-      ...(asker ? { tools: workhubTools(asker), maxSteps: 3 } : {}),
+      ...(Object.keys(tools).length ? { tools, maxSteps: 3 } : {}),
     });
 
     // Vercel AI SDK data stream response, with retrieved sources attached as a
