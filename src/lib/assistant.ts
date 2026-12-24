@@ -1,6 +1,7 @@
 import { createOpenAI } from "@ai-sdk/openai";
 import { generateText } from "ai";
 import { retrieveRelevantChunks } from "@/lib/retrieve";
+import { embedTexts } from "@/lib/embeddings";
 import { getContentIndex, type PageEntry } from "@/lib/content";
 import { getFirstChunkForFile } from "@/lib/db";
 import { workhubConfigured, workhubPromptSection, workhubTools, workhubUnavailableSection, type Asker } from "@/lib/workhub";
@@ -121,7 +122,16 @@ export async function retrieveContext(
   query: string | string[]
 ): Promise<{ contextBlock: string; sources: AssistantSource[] }> {
   const queries = [...new Set((Array.isArray(query) ? query : [query]).map((q) => q.trim()).filter(Boolean))];
-  const perQueryResults = await Promise.all(queries.map((q) => retrieveRelevantChunks(q, 8)));
+
+  // Embed every query in one batched Voyage call instead of letting each
+  // retrieveRelevantChunks call make its own -- the web widget always passes
+  // 2 queries (the latest message alone, and the combined recent turns), so
+  // this cuts 2 separate embedding round-trips down to 1 with no change in
+  // the embeddings themselves (same text in, same vector out).
+  const queryEmbeddings = queries.length > 0 ? await embedTexts(queries, "query") : [];
+  const perQueryResults = await Promise.all(
+    queries.map((q, i) => retrieveRelevantChunks(q, 8, queryEmbeddings[i]))
+  );
 
   const seen = new Set<string>();
   const chunks: Awaited<ReturnType<typeof retrieveRelevantChunks>>[number][] = [];
@@ -218,14 +228,21 @@ export async function answerQuestion(
   query: string,
   asker?: Asker | null,
   workhubProblem?: string | null,
-  opts: { directMessage?: boolean } = {}
+  opts: {
+    directMessage?: boolean;
+    /** Already-retrieved context, when the caller ran retrieveContext(query) itself
+     * in parallel with something else (e.g. resolving the Slack asker) rather than
+     * waiting for it here. Must be the result of retrieveContext(query) with this
+     * same query -- skips this function's own retrieval call when given. */
+    precomputedContext?: { contextBlock: string; sources: AssistantSource[] };
+  } = {}
 ): Promise<{ answer: string; sources: AssistantSource[]; usedToolAccess: boolean; toolAccessLinks: { url: string; label: string }[] }> {
   const openRouterKey = process.env.OPENROUTER_API_KEY;
   if (!openRouterKey) {
     throw new Error("OPENROUTER_API_KEY is not set on the server.");
   }
 
-  const { contextBlock, sources } = await retrieveContext(query);
+  const { contextBlock, sources } = opts.precomputedContext ?? (await retrieveContext(query));
 
   const openrouter = createOpenAI({ apiKey: openRouterKey, baseURL: "https://openrouter.ai/api/v1" });
   const model = process.env.OPENROUTER_MODEL || "anthropic/claude-sonnet-5";
