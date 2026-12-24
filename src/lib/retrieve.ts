@@ -53,9 +53,14 @@ function reciprocalRankFusion(
  */
 export async function retrieveRelevantChunks(
   query: string,
-  topK = 8
+  topK = 8,
+  precomputedEmbedding?: number[]
 ): Promise<RetrievedChunk[]> {
-  const queryEmbedding = await embedText(query, "query");
+  // Callers juggling several queries at once (see lib/assistant.ts's
+  // retrieveContext) can embed them all in a single batched Voyage call and
+  // pass the result in here, instead of this function making its own
+  // separate embedding request per query.
+  const queryEmbedding = precomputedEmbedding ?? (await embedText(query, "query"));
   const [vectorResults, keywordResults] = await Promise.all([
     searchSimilarChunks(queryEmbedding, topK),
     searchKeywordChunks(query, topK),

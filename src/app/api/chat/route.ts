@@ -52,8 +52,23 @@ export async function POST(req: NextRequest): Promise<Response> {
   let sources: AssistantSource[] = [];
   let contextBlock = "(no context retrieved)";
 
+  // Retrieval (Voyage + Postgres) and the session lookup (Postgres) don't
+  // depend on each other, so kick both off together instead of waiting for
+  // retrieval to finish before even starting the session lookup.
+  const needsSession = workhubConfigured() || toolAccessConfigured();
+  const sessionPromise = needsSession
+    ? getUserFromSessionToken(req.cookies.get(SESSION_COOKIE)?.value)
+    : Promise.resolve(null);
+
+  let user: Awaited<typeof sessionPromise>;
   try {
-    ({ contextBlock, sources } = await retrieveContext([latestMessage, combinedRecentTurns]));
+    const [retrieved, resolvedUser] = await Promise.all([
+      retrieveContext([latestMessage, combinedRecentTurns]),
+      sessionPromise,
+    ]);
+    contextBlock = retrieved.contextBlock;
+    sources = retrieved.sources;
+    user = resolvedUser;
   } catch (err) {
     if (err instanceof VoyageConfigError) {
       return Response.json(
@@ -84,10 +99,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   const model = process.env.OPENROUTER_MODEL || "anthropic/claude-sonnet-5";
 
   // The signed-in person's WorkHub tasks, when WorkHub is configured (see
-  // lib/workhub.ts). Their email comes from the session, not the message.
-  // Tool access lookups (lib/toolaccess.ts) are limited to allowed people;
-  // the web chat is private to the signed-in person, so no DM rule here.
-  const user = workhubConfigured() || toolAccessConfigured() ? await getUserFromSessionToken(req.cookies.get(SESSION_COOKIE)?.value) : null;
+  // lib/workhub.ts). Their email comes from the session (resolved above,
+  // in parallel with retrieval), not the message. Tool access lookups
+  // (lib/toolaccess.ts) are limited to allowed people; the web chat is
+  // private to the signed-in person, so no DM rule here.
   const asker = user ? { email: user.email } : null;
   const withWorkhub = !!asker && workhubConfigured();
   const withToolAccess = canLookUpToolAccess(asker);

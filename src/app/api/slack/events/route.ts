@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { answerQuestion } from "@/lib/assistant";
+import { answerQuestion, retrieveContext } from "@/lib/assistant";
 import {
   addSlackReaction,
   getBotUserId,
@@ -130,11 +130,17 @@ export async function POST(req: NextRequest) {
     // The asker is also needed for tool access lookups (lib/toolaccess.ts),
     // so resolve them even when WorkHub itself isn't configured.
     const configProblem = workhubConfigProblem();
-    const resolved = await resolveSlackAsker(event.user);
+    // resolveSlackAsker (a Slack API call) and retrieveContext (embedding +
+    // Postgres) don't depend on each other -- run them concurrently instead
+    // of waiting on the asker lookup before even starting retrieval.
+    const [resolved, context] = await Promise.all([resolveSlackAsker(event.user), retrieveContext(question)]);
     const asker = resolved.asker;
     const problem = configProblem ?? resolved.problem;
     console.log(`WorkHub lookup for ${event.user}: ${asker && !configProblem ? `ok (${asker.email})` : `unavailable (${problem})`}`);
-    const { answer: rawAnswer, sources, usedToolAccess, toolAccessLinks } = await answerQuestion(question, asker, problem, { directMessage: isDirectMessage });
+    const { answer: rawAnswer, sources, usedToolAccess, toolAccessLinks } = await answerQuestion(question, asker, problem, {
+      directMessage: isDirectMessage,
+      precomputedContext: context,
+    });
     // Every person lookup links to their page on the Tool Access dashboard, even if the model left it out.
     const missing = toolAccessLinks.filter((l, i, all) => !rawAnswer.includes(l.url) && !rawAnswer.includes(decodeURIComponent(l.url)) && all.findIndex((x) => x.url === l.url) === i);
     const answer = rawAnswer + (missing.length ? "\n" + missing.map((l) => `<${l.url}|${l.label}>`).join("\n") : "");
